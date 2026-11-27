@@ -1,0 +1,14 @@
+[
+    {
+        "Operation": "ECDSA KeyGen",
+        "Avg (ms)": 0.6089933333333333
+    },
+    {
+        "Operation": "ECDSA Sign",
+        "Avg (ms)": 0.6737933333333334
+    },
+    {
+        "Operation": "ECDSA Verify",
+        "Avg (ms)": 3.0705999999999998
+    }
+]

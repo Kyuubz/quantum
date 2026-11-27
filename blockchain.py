@@ -1,142 +1,304 @@
 import hashlib
 import json
-from time import time
+import time
 from urllib.parse import urlparse
 from uuid import uuid4
-
+from base64 import b85encode, b85decode
+from hashlib import sha3_512  # Updated to sha3-512
+import oqs
 import requests
 from flask import Flask, jsonify, request
+from ecdsa import SigningKey, VerifyingKey, NIST256p, BadSignatureError
+import statistics
+from functools import wraps
+from argparse import ArgumentParser
 
+def get_precise_time():
+    try:
+        return time.perf_counter_ns()
+    except AttributeError:
+        return int(time.perf_counter() * 1e9)
+
+class Benchmark:
+    def __init__(self):
+        self.measurements = {
+            'block_operations': {
+                'creation': [],
+                'mining': [],
+                'validation': []
+            },
+            'transaction_operations': {
+                'validation': {
+                    'dilithium': [],
+                    'ecdsa': [],
+                    'invalid': [],
+                    'coinbase': []
+                },
+                'processing': []
+            },
+            'crypto_operations': {
+                'dilithium': {
+                    'keygen': [],
+                    'sign': [],
+                    'verify': []
+                },
+                'ecdsa': {
+                    'keygen': [],
+                    'sign': [],
+                    'verify': []
+                }
+            },
+            'network_operations': {
+                'consensus': [],
+                'node_registration': []
+            }
+        }
+    
+    def record(self, category, operation, value, subcategory=None):
+        try:
+            if subcategory:
+                if category not in self.measurements:
+                    self.measurements[category] = {}
+                if operation not in self.measurements[category]:
+                    self.measurements[category][operation] = {}
+                if subcategory not in self.measurements[category][operation]:
+                    self.measurements[category][operation][subcategory] = []
+                self.measurements[category][operation][subcategory].append(value)
+            else:
+                if category not in self.measurements:
+                    self.measurements[category] = {}
+                if operation not in self.measurements[category]:
+                    self.measurements[category][operation] = []
+                self.measurements[category][operation].append(value)
+        except Exception as e:
+            print(f"Benchmark recording error: {str(e)}")
+
+    def get_stats(self):
+        stats = {}
+        for category, operations in self.measurements.items():
+            stats[category] = {}
+            for operation, data in operations.items():
+                if isinstance(data, dict):
+                    stats[category][operation] = {}
+                    for subcat, values in data.items():
+                        stats[category][operation][subcat] = self._calculate_stats(values)
+                else:
+                    stats[category][operation] = self._calculate_stats(data)
+        return stats
+    
+    def _calculate_stats(self, values):
+        if not values:
+            return None
+        return {
+            'mean': statistics.mean(values),
+            'stdev': statistics.stdev(values) if len(values) > 1 else 0,
+            'min': min(values),
+            'max': max(values),
+            'count': len(values),
+            'unit': 'ms'
+        }
 
 class Blockchain:
-    def __init__(self):
+    def __init__(self, use_pqc=True, simulate_quantum=False):
         self.current_transactions = []
         self.chain = []
         self.nodes = set()
-
-        # Create the genesis block
+        self.use_pqc = use_pqc
+        self.simulate_quantum = simulate_quantum
+        self.pqc_alg = "Dilithium3"  # Only Dilithium3 now
+        self.difficulty = 4
+        self.target_block_time = 10
+        self.benchmark = Benchmark()
+        
+        if self.simulate_quantum and not self.use_pqc:
+            print("\n⚠️ QUANTUM ATTACK SIMULATION ACTIVE ⚠️")
+            print("All ECDSA signatures will be accepted (Shor's algorithm simulation)\n")
+            
         self.new_block(previous_hash='1', proof=100)
 
     def register_node(self, address):
-        """
-        Add a new node to the list of nodes
-
-        :param address: Address of node. Eg. 'http://192.168.0.5:5000'
-        """
-
+        start_time = get_precise_time()
         parsed_url = urlparse(address)
         if parsed_url.netloc:
             self.nodes.add(parsed_url.netloc)
         elif parsed_url.path:
-            # Accepts an URL without scheme like '192.168.0.5:5000'.
             self.nodes.add(parsed_url.path)
         else:
             raise ValueError('Invalid URL')
-
+        self.benchmark.record('network_operations', 'node_registration', 
+                            (get_precise_time() - start_time) / 1e6)
 
     def valid_chain(self, chain):
-        """
-        Determine if a given blockchain is valid
-
-        :param chain: A blockchain
-        :return: True if valid, False if not
-        """
-
+        start_time = get_precise_time()
         last_block = chain[0]
         current_index = 1
 
         while current_index < len(chain):
             block = chain[current_index]
-            print(f'{last_block}')
-            print(f'{block}')
-            print("\n-----------\n")
-            # Check that the hash of the block is correct
-            last_block_hash = self.hash(last_block)
-            if block['previous_hash'] != last_block_hash:
+            if block['previous_hash'] != self.hash(last_block):
+                self.benchmark.record('block_operations', 'validation', 
+                                    (get_precise_time() - start_time) / 1e6)
                 return False
 
-            # Check that the Proof of Work is correct
-            if not self.valid_proof(last_block['proof'], block['proof'], last_block_hash):
+            for tx in block['transactions']:
+                if not self.validate_transaction(tx):
+                    self.benchmark.record('block_operations', 'validation', 
+                                        (get_precise_time() - start_time) / 1e6)
+                    return False
+
+            if not self.valid_proof(last_block['proof'], block['proof'], self.hash(last_block), self.difficulty):
+                self.benchmark.record('block_operations', 'validation', 
+                                    (get_precise_time() - start_time) / 1e6)
                 return False
 
             last_block = block
             current_index += 1
-
+        
+        self.benchmark.record('block_operations', 'validation', 
+                            (get_precise_time() - start_time) / 1e6)
         return True
 
     def resolve_conflicts(self):
-        """
-        This is our consensus algorithm, it resolves conflicts
-        by replacing our chain with the longest one in the network.
-
-        :return: True if our chain was replaced, False if not
-        """
-
+        start_time = get_precise_time()
         neighbours = self.nodes
         new_chain = None
-
-        # We're only looking for chains longer than ours
         max_length = len(self.chain)
 
-        # Grab and verify the chains from all the nodes in our network
         for node in neighbours:
             response = requests.get(f'http://{node}/chain')
-
             if response.status_code == 200:
                 length = response.json()['length']
                 chain = response.json()['chain']
-
-                # Check if the length is longer and the chain is valid
                 if length > max_length and self.valid_chain(chain):
                     max_length = length
                     new_chain = chain
 
-        # Replace our chain if we discovered a new, valid chain longer than ours
+        result = False
         if new_chain:
             self.chain = new_chain
-            return True
-
-        return False
+            result = True
+        
+        self.benchmark.record('network_operations', 'consensus', 
+                            (get_precise_time() - start_time) / 1e6)
+        return result
 
     def new_block(self, proof, previous_hash):
-        """
-        Create a new Block in the Blockchain
-
-        :param proof: The proof given by the Proof of Work algorithm
-        :param previous_hash: Hash of previous Block
-        :return: New Block
-        """
-
+        start_time = get_precise_time()
         block = {
             'index': len(self.chain) + 1,
-            'timestamp': time(),
+            'timestamp': time.time(),
             'transactions': self.current_transactions,
             'proof': proof,
             'previous_hash': previous_hash or self.hash(self.chain[-1]),
         }
-
-        # Reset the current list of transactions
         self.current_transactions = []
-
         self.chain.append(block)
+        self.adjust_difficulty()
+        self.benchmark.record('block_operations', 'creation', 
+                            (get_precise_time() - start_time) / 1e6)
         return block
 
-    def new_transaction(self, sender, recipient, amount):
-        """
-        Creates a new transaction to go into the next mined Block
+    def adjust_difficulty(self):
+        if len(self.chain) <= 1:
+            return
 
-        :param sender: Address of the Sender
-        :param recipient: Address of the Recipient
-        :param amount: Amount
-        :return: The index of the Block that will hold this transaction
-        """
-        self.current_transactions.append({
-            'sender': sender,
+        last_block = self.chain[-1]
+        previous_block = self.chain[-2]
+        time_taken = last_block['timestamp'] - previous_block['timestamp']
+
+        print(f"Time taken to mine last block: {time_taken:.2f} seconds")
+        print(f"Target block time: {self.target_block_time} seconds")
+        print(f"Current difficulty: {self.difficulty}")
+
+        if time_taken < self.target_block_time:
+            self.difficulty += 1
+            print(f"Difficulty increased to {self.difficulty}")
+        else:
+            new_difficulty = max(1, self.difficulty - 1)
+            if new_difficulty < self.difficulty:
+                self.difficulty = new_difficulty
+                print(f"Difficulty decreased to {self.difficulty}")
+            else:
+                print(f"Difficulty remains the same: {self.difficulty}")
+
+    def new_transaction(self, sender_pubkey, recipient, amount, signature, is_coinbase=False):
+        start_time = get_precise_time()
+        transaction = {
+            'sender': b85encode(sender_pubkey).decode('utf-8'),
             'recipient': recipient,
             'amount': amount,
-        })
-
+            'signature': b85encode(signature).decode('utf-8'),
+            'is_coinbase': is_coinbase
+        }
+        self.current_transactions.append(transaction)
+        self.benchmark.record('transaction_operations', 'processing', 
+                            (get_precise_time() - start_time) / 1e6)
         return self.last_block['index'] + 1
+
+    def validate_transaction(self, transaction):
+        start_time = get_precise_time()
+        
+        if transaction.get('is_coinbase', False):
+            self.benchmark.record('transaction_operations', 'validation', 
+                                (get_precise_time() - start_time) / 1e6, 'coinbase')
+            return True
+
+        try:
+            message = json.dumps({
+                'sender': transaction['sender'],
+                'recipient': transaction['recipient'],
+                'amount': transaction['amount']
+            }, sort_keys=True, separators=(',', ':')).encode()
+            
+            message_hash = sha3_512(message).digest()  # Updated to sha3-512
+
+            if self.simulate_quantum and not self.use_pqc:
+                print("[Shor's Simulation] Accepting broken ECDSA sig")
+                self.benchmark.record('transaction_operations', 'validation', 
+                                    (get_precise_time() - start_time) / 1e6, 'ecdsa')
+                return True
+
+            if self.use_pqc:
+                sig = b85decode(transaction['signature'])
+                expected_length = 3293  # Fixed for Dilithium3
+                if len(sig) != expected_length:
+                    print(f"Invalid signature length: {len(sig)} bytes (expected {expected_length})")
+                    self.benchmark.record('transaction_operations', 'validation', 
+                                        (get_precise_time() - start_time) / 1e6, 'invalid')
+                    return False
+                    
+                verify_start = get_precise_time()
+                with oqs.Signature(self.pqc_alg) as verifier:
+                    public_key = b85decode(transaction['sender'])
+                    result = verifier.verify(message_hash, sig, public_key)
+                verify_time = (get_precise_time() - verify_start) / 1e6
+                self.benchmark.record('crypto_operations', 'dilithium', verify_time, 'verify')
+            else:
+                verify_start = get_precise_time()
+                vk = VerifyingKey.from_string(
+                    b85decode(transaction['sender']),
+                    curve=NIST256p
+                )
+                result = vk.verify(
+                    b85decode(transaction['signature']),
+                    message_hash
+                )
+                verify_time = (get_precise_time() - verify_start) / 1e6
+                self.benchmark.record('crypto_operations', 'ecdsa', verify_time, 'verify')
+
+            total_time = (get_precise_time() - start_time) / 1e6
+            category = 'dilithium' if self.use_pqc else 'ecdsa'
+            if not result:
+                category = 'invalid'
+            self.benchmark.record('transaction_operations', 'validation', total_time, category)
+            
+            return result
+            
+        except Exception as e:
+            self.benchmark.record('transaction_operations', 'validation', 
+                                (get_precise_time() - start_time) / 1e6, 'invalid')
+            print(f"Validation error: {type(e).__name__}: {str(e)}")
+            return False
 
     @property
     def last_block(self):
@@ -144,78 +306,77 @@ class Blockchain:
 
     @staticmethod
     def hash(block):
-        """
-        Creates a SHA-256 hash of a Block
-
-        :param block: Block
-        """
-
-        # We must make sure that the Dictionary is Ordered, or we'll have inconsistent hashes
         block_string = json.dumps(block, sort_keys=True).encode()
-        return hashlib.sha256(block_string).hexdigest()
+        return sha3_512(block_string).hexdigest()  # Updated to sha3-512
 
     def proof_of_work(self, last_block):
-        """
-        Simple Proof of Work Algorithm:
-
-         - Find a number p' such that hash(pp') contains leading 4 zeroes
-         - Where p is the previous proof, and p' is the new proof
-         
-        :param last_block: <dict> last Block
-        :return: <int>
-        """
-
+        start_time = get_precise_time()
         last_proof = last_block['proof']
         last_hash = self.hash(last_block)
-
         proof = 0
-        while self.valid_proof(last_proof, proof, last_hash) is False:
+        while not self.valid_proof(last_proof, proof, last_hash, self.difficulty):
             proof += 1
-
+        self.benchmark.record('block_operations', 'mining', 
+                            (get_precise_time() - start_time) / 1e6)
         return proof
 
     @staticmethod
-    def valid_proof(last_proof, proof, last_hash):
-        """
-        Validates the Proof
-
-        :param last_proof: <int> Previous Proof
-        :param proof: <int> Current Proof
-        :param last_hash: <str> The hash of the Previous Block
-        :return: <bool> True if correct, False if not.
-
-        """
-
+    def valid_proof(last_proof, proof, last_hash, difficulty):
         guess = f'{last_proof}{proof}{last_hash}'.encode()
-        guess_hash = hashlib.sha256(guess).hexdigest()
-        return guess_hash[:4] == "0000"
+        guess_hash = sha3_512(guess).hexdigest()  # Updated to sha3-512
+        return guess_hash[:difficulty] == "0" * difficulty
 
-
-# Instantiate the Node
 app = Flask(__name__)
-
-# Generate a globally unique address for this node
 node_identifier = str(uuid4()).replace('-', '')
 
-# Instantiate the Blockchain
-blockchain = Blockchain()
-
+@app.route('/mode', methods=['GET'])
+def get_mode():
+    return jsonify({
+        'use_pqc': blockchain.use_pqc,
+        'quantum_attack': blockchain.simulate_quantum,
+        'algorithm': blockchain.pqc_alg if blockchain.use_pqc else 'ECDSA',
+        'security_status': 'quantum-resistant' if blockchain.use_pqc else 
+                         ('vulnerable (quantum simulation)' if blockchain.simulate_quantum else 'classical'),
+        'difficulty': blockchain.difficulty,
+        'target_block_time': blockchain.target_block_time
+    }), 200
 
 @app.route('/mine', methods=['GET'])
 def mine():
-    # We run the proof of work algorithm to get the next proof...
+    if len(blockchain.chain) < 3:
+        for _ in range(3):
+            dummy_proof = blockchain.proof_of_work(blockchain.last_block)
+
     last_block = blockchain.last_block
     proof = blockchain.proof_of_work(last_block)
 
-    # We must receive a reward for finding the proof.
-    # The sender is "0" to signify that this node has mined a new coin.
+    keygen_start = get_precise_time()
+    try:
+        if blockchain.use_pqc:
+            with oqs.Signature(blockchain.pqc_alg) as signer:
+                public_key = signer.generate_keypair()
+                private_key = signer.export_secret_key()
+        else:
+            sk = SigningKey.generate(curve=NIST256p)
+            public_key = sk.verifying_key.to_string()
+            private_key = sk.to_string()
+    except Exception as e:
+        print(f"Error generating keys: {str(e)}")
+        return jsonify({'error': 'Failed to generate keys'}), 500
+        
+    keygen_time = (get_precise_time() - keygen_start) / 1e6
+    
+    category = 'dilithium' if blockchain.use_pqc else 'ecdsa'
+    blockchain.benchmark.record('crypto_operations', category, keygen_time, 'keygen')
+
     blockchain.new_transaction(
-        sender="0",
-        recipient=node_identifier,
+        sender_pubkey=b'',
+        recipient=b85encode(public_key).decode('utf-8'),
         amount=1,
+        signature=b'',
+        is_coinbase=True
     )
 
-    # Forge the new Block by adding it to the chain
     previous_hash = blockchain.hash(last_block)
     block = blockchain.new_block(proof, previous_hash)
 
@@ -225,25 +386,104 @@ def mine():
         'transactions': block['transactions'],
         'proof': block['proof'],
         'previous_hash': block['previous_hash'],
+        'difficulty': blockchain.difficulty,
+        'keygen_time_ms': keygen_time
     }
     return jsonify(response), 200
-
 
 @app.route('/transactions/new', methods=['POST'])
 def new_transaction():
     values = request.get_json()
-
-    # Check that the required fields are in the POST'ed data
-    required = ['sender', 'recipient', 'amount']
+    required = ['sender_pubkey', 'recipient', 'amount', 'signature']
     if not all(k in values for k in required):
         return 'Missing values', 400
 
-    # Create a new Transaction
-    index = blockchain.new_transaction(values['sender'], values['recipient'], values['amount'])
+    try:
+        temp_transaction = {
+            'sender': b85encode(b85decode(values['sender_pubkey'])).decode(),
+            'recipient': values['recipient'],
+            'amount': values['amount'],
+            'signature': values['signature'],
+            'is_coinbase': False
+        }
+        
+        if not blockchain.validate_transaction(temp_transaction):
+            return jsonify({'error': 'Invalid transaction signature'}), 400
+
+        index = blockchain.new_transaction(
+            b85decode(values['sender_pubkey']),
+            values['recipient'],
+            values['amount'],
+            b85decode(values['signature'])
+        )
+    except Exception as e:
+        return jsonify({'error': str(e)}), 400
 
     response = {'message': f'Transaction will be added to Block {index}'}
     return jsonify(response), 201
 
+@app.route('/transactions/sign', methods=['POST'])
+def sign_transaction():
+    values = request.get_json()
+    required = ['private_key', 'sender', 'recipient', 'amount']
+    if not all(k in values for k in required):
+        return 'Missing values', 400
+
+    try:
+        transaction_data = {
+            'sender': values['sender'],
+            'recipient': values['recipient'],
+            'amount': values['amount']
+        }
+        message = json.dumps(transaction_data, sort_keys=True, separators=(',', ':')).encode()
+        message_hash = sha3_512(message).digest()  # Updated to sha3-512
+        
+        if blockchain.use_pqc:
+            with oqs.Signature(blockchain.pqc_alg) as signer:
+                signer.import_secret_key(b85decode(values['private_key']))
+                signature = signer.sign(message_hash)
+        else:
+            sk = SigningKey.from_string(
+                b85decode(values['private_key']),
+                curve=NIST256p
+            )
+            signature = sk.sign(message_hash)
+
+        return jsonify({
+            'signature': b85encode(signature).decode('utf-8'),
+            'message_hash': b85encode(message_hash).decode('utf-8')
+        }), 200
+
+    except Exception as e:
+        print(f"Signing error: {str(e)}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/keys/generate', methods=['GET'])
+def generate_keys():
+    try:
+        keygen_start = get_precise_time()
+        if blockchain.use_pqc:
+            with oqs.Signature(blockchain.pqc_alg) as signer:
+                public_key = signer.generate_keypair()
+                private_key = signer.export_secret_key()
+        else:
+            sk = SigningKey.generate(curve=NIST256p)
+            private_key = sk.to_string()
+            public_key = sk.verifying_key.to_string()
+        keygen_time = (get_precise_time() - keygen_start) / 1e6
+        
+        category = 'dilithium' if blockchain.use_pqc else 'ecdsa'
+        blockchain.benchmark.record('crypto_operations', category, keygen_time, 'keygen')
+
+        return jsonify({
+            'public_key': b85encode(public_key).decode('utf-8'),
+            'private_key': b85encode(private_key).decode('utf-8'),
+            'algorithm': blockchain.pqc_alg if blockchain.use_pqc else 'ECDSA',
+            'keygen_time_ms': keygen_time
+        }), 200
+    except Exception as e:
+        print(f"Error generating keys: {str(e)}")
+        return jsonify({'error': str(e)}), 500
 
 @app.route('/chain', methods=['GET'])
 def full_chain():
@@ -253,11 +493,9 @@ def full_chain():
     }
     return jsonify(response), 200
 
-
 @app.route('/nodes/register', methods=['POST'])
 def register_nodes():
     values = request.get_json()
-
     nodes = values.get('nodes')
     if nodes is None:
         return "Error: Please supply a valid list of nodes", 400
@@ -271,31 +509,43 @@ def register_nodes():
     }
     return jsonify(response), 201
 
-
 @app.route('/nodes/resolve', methods=['GET'])
 def consensus():
     replaced = blockchain.resolve_conflicts()
-
     if replaced:
-        response = {
-            'message': 'Our chain was replaced',
-            'new_chain': blockchain.chain
-        }
+        response = {'message': 'Our chain was replaced', 'new_chain': blockchain.chain}
     else:
-        response = {
-            'message': 'Our chain is authoritative',
-            'chain': blockchain.chain
-        }
-
+        response = {'message': 'Our chain is authoritative', 'chain': blockchain.chain}
     return jsonify(response), 200
 
+@app.route('/benchmark', methods=['GET'])
+def get_benchmarks():
+    stats = blockchain.benchmark.get_stats()
+    return jsonify({
+        'performance_metrics': stats,
+        'current_config': {
+            'algorithm': blockchain.pqc_alg if blockchain.use_pqc else 'ECDSA',
+            'quantum_simulation': blockchain.simulate_quantum,
+            'difficulty': blockchain.difficulty,
+            'block_time_target': blockchain.target_block_time,
+            'chain_length': len(blockchain.chain),
+            'pending_transactions': len(blockchain.current_transactions)
+        }
+    }), 200
 
 if __name__ == '__main__':
-    from argparse import ArgumentParser
-
     parser = ArgumentParser()
     parser.add_argument('-p', '--port', default=5000, type=int, help='port to listen on')
+    parser.add_argument('--ecdsa', action='store_false', dest='use_pqc', 
+                       help='use ECDSA instead of PQC (Dilithium3)')
+    parser.add_argument('--quantum-attack', action='store_true',
+                       help='simulate quantum attack on ECDSA (requires --ecdsa flag)')
     args = parser.parse_args()
-    port = args.port
-
-    app.run(host='0.0.0.0', port=port)
+    
+    if args.quantum_attack and args.use_pqc:
+        print("Error: Quantum attack simulation only works with ECDSA (use --ecdsa flag)")
+        exit(1)
+    
+    blockchain = Blockchain(use_pqc=args.use_pqc, simulate_quantum=args.quantum_attack)
+    
+    app.run(host='0.0.0.0', port=args.port)
