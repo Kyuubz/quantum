@@ -1,71 +1,22 @@
-# Are you looking for the source code for my book?
+# Crypto-Agile Post-Quantum Ledger & Signature Benchmark (ML-DSA / Dilithium3 vs. ECDSA)
 
-Please find it here: https://github.com/dvf/blockchain-book
+A Python cryptographic ledger and benchmarking harness evaluating **NIST Post-Quantum Cryptography (Dilithium3 via liboqs)** against classical **ECDSA (NIST256p)** for transaction authentication, latency overhead, and simulated quantum signature-forgery resilience.
 
-The book is available on Amazon: https://www.amazon.com/Learn-Blockchain-Building-Understanding-Cryptocurrencies/dp/1484251709
+## Architecture & Capabilities
+- **Crypto-Agile Signing & Verification (blockchain.py):** Supports runtime switching between Dilithium3 (3,293-byte signatures) and classical ECDSA (NIST256p) over SHA3-512 canonical transaction digests, encoded with Base85 to reduce payload bloat compared to Base64/Hex.
+- **Quantum Threat Simulation (--ecdsa --quantum-attack):** Demonstrates Shor's algorithm signature-forgery risk on classical ECDSA endpoints versus lattice-based signature rejection under Dilithium3.
+- **Microsecond Telemetry & Standalone Benchmark (benchmark.py):** Captures perf_counter_ns key generation, signing, and verification distributions across repeated runs, exporting structured JSON and tabular summaries.
 
-# Learn Blockchains by Building One
+## Architecture Decision Records (ADRs)
+- **ADR-001 — Dilithium3 (NIST Level 3) via liboqs over Classical ECDSA:** Selected lattice-based Dilithium3 to mitigate store-now-decrypt-later and future Shor's algorithm key-recovery threats while benchmarking real-world verification latency costs.
+- **ADR-002 — Base85 Encoding for Post-Quantum Public Keys & Signatures:** Because Dilithium3 signatures are 3,293 bytes (vs. 64 bytes for ECDSA), Base85 reduces JSON transport expansion from ~33% (Base64) to ~25%.
+- **ADR-003 — SHA3-512 Canonical Transaction Hashing:** Standardized on SHA3-512 over sorted, whitespace-stripped JSON payloads to guarantee deterministic cross-node digests and higher pre-image security margins.
 
-[![Build Status](https://travis-ci.org/dvf/blockchain.svg?branch=master)](https://travis-ci.org/dvf/blockchain)
+## Project Structure
+- blockchain.py — Flask node, crypto-agile transaction validator & nanosecond profiler
+- benchmark.py — Standalone KeyGen / Sign / Verify benchmark harness (Dilithium3 vs ECDSA)
+- tests/test_attack.py — End-to-end signature validation, bit-flip sensitivity & forgery tests
 
-This is the source code for my post on [Building a Blockchain](https://medium.com/p/117428612f46). 
-
-## Installation
-
-1. Make sure [Python 3.6+](https://www.python.org/downloads/) is installed. 
-2. Install [pipenv](https://github.com/kennethreitz/pipenv). 
-
-```
-$ pip install pipenv 
-```
-3. Install requirements  
-```
-$ pipenv install 
-``` 
-
-4. Run the server:
-    * `$ pipenv run python blockchain.py` 
-    * `$ pipenv run python blockchain.py -p 5001`
-    * `$ pipenv run python blockchain.py --port 5002`
-    
-## Docker
-
-Another option for running this blockchain program is to use Docker.  Follow the instructions below to create a local Docker container:
-
-1. Clone this repository
-2. Build the docker container
-
-```
-$ docker build -t blockchain .
-```
-
-3. Run the container
-
-```
-$ docker run --rm -p 80:5000 blockchain
-```
-
-4. To add more instances, vary the public port number before the colon:
-
-```
-$ docker run --rm -p 81:5000 blockchain
-$ docker run --rm -p 82:5000 blockchain
-$ docker run --rm -p 83:5000 blockchain
-```
-
-## Installation (C# Implementation)
-
-1. Install a free copy of Visual Studio IDE (Community Edition):
-https://www.visualstudio.com/vs/
-
-2. Once installed, open the solution file (BlockChain.sln) using the File > Open > Project/Solution menu options within Visual Studio.
-
-3. From within the "Solution Explorer", right click the BlockChain.Console project and select the "Set As Startup Project" option.
-
-4. Click the "Start" button, or hit F5 to run. The program executes in a console window, and is controlled via HTTP with the same commands as the Python version.
-
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
+## Quickstart
+Run standalone benchmark: python benchmark.py (or --ecdsa)
+Start node & run security suite: python blockchain.py -p 5000 && python tests/test_attack.py
