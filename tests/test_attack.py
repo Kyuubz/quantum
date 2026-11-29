@@ -1,7 +1,7 @@
 import requests
 import base64
 import json
-from hashlib import sha3_256
+from hashlib import sha3_512
 import oqs
 from ecdsa import SigningKey, NIST256p
 from base64 import b85encode, b85decode
@@ -60,7 +60,7 @@ def test_dilithium_security():
             "amount": 1000
         }
         message = json.dumps(tx_data, sort_keys=True, separators=(',', ':')).encode()
-        message_hash = sha3_256(message).digest()
+        message_hash = sha3_512(message).digest()
         
         forged_sig = attacker_sk.sign(message_hash)
         
@@ -98,7 +98,7 @@ def test_dilithium_security():
             "amount": 1
         }
         valid_message = json.dumps(valid_tx_data, sort_keys=True, separators=(',', ':')).encode()
-        valid_hash = sha3_256(valid_message).digest()
+        valid_hash = sha3_512(valid_message).digest()
         
         valid_sig = signer.sign(valid_hash)
         
@@ -147,7 +147,7 @@ def test_dilithium_security():
             "amount": 1
         }
         message = json.dumps(tx_data, sort_keys=True, separators=(',', ':')).encode()
-        message_hash = sha3_256(message).digest()
+        message_hash = sha3_512(message).digest()
         
         valid_sig = signer.sign(message_hash)
         

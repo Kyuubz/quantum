@@ -1,6 +1,6 @@
 import time
 import sys
-from hashlib import sha3_256
+from hashlib import sha3_512
 import oqs
 from ecdsa import SigningKey, VerifyingKey, NIST256p
 import statistics
@@ -36,14 +36,14 @@ def ecdsa_keygen():
 # ECDSA signing
 @measure_time
 def ecdsa_sign(sk, data):
-    return sk.sign(sha3_256(data.encode()).digest())
+    return sk.sign(sha3_512(data.encode()).digest())
 
 # ECDSA signature verification
 @measure_time
 def ecdsa_verify(pk, signature, data):
     try:
         vk = VerifyingKey.from_string(pk, curve=NIST256p)
-        return vk.verify(signature, sha3_256(data.encode()).digest())
+        return vk.verify(signature, sha3_512(data.encode()).digest())
     except:
         return False
 
@@ -58,13 +58,13 @@ def dilithium_keygen():
 @measure_time
 def dilithium_sign(sk, data):
     with oqs.Signature("Dilithium3", secret_key=sk) as signer:
-        return signer.sign(sha3_256(data.encode()).digest())
+        return signer.sign(sha3_512(data.encode()).digest())
 
 # Dilithium3 signature verification
 @measure_time
 def dilithium_verify(pk, signature, data):
     with oqs.Signature("Dilithium3") as verifier:
-        return verifier.verify(sha3_256(data.encode()).digest(), signature, pk)
+        return verifier.verify(sha3_512(data.encode()).digest(), signature, pk)
 
 # Run benchmarks for ECDSA and Dilithium3
 def run_benchmarks():
