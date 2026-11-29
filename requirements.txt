@@ -1,2 +1,5 @@
-flask==0.12.2
-requests==2.18.4
+flask
+ecdsa
+requests
+tabulate
+liboqs-python
