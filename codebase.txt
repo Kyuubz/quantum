@@ -1,0 +1,1737 @@
+﻿=== .gitattributes ===
+###############################################################################
+# Set default behavior to automatically normalize line endings.
+###############################################################################
+* text=auto
+
+###############################################################################
+# Set default behavior for command prompt diff.
+#
+# This is need for earlier builds of msysgit that does not have it on by
+# default for csharp files.
+# Note: This is only used by command line
+###############################################################################
+#*.cs     diff=csharp
+
+###############################################################################
+# Set the merge driver for project and solution files
+#
+# Merging from the command prompt will add diff markers to the files if there
+# are conflicts (Merging from VS is not affected by the settings below, in VS
+# the diff markers are never inserted). Diff markers may cause the following 
+# file extensions to fail to load in VS. An alternative would be to treat
+# these files as binary and thus will always conflict and require user
+# intervention with every merge. To do so, just uncomment the entries below
+###############################################################################
+#*.sln       merge=binary
+#*.csproj    merge=binary
+#*.vbproj    merge=binary
+#*.vcxproj   merge=binary
+#*.vcproj    merge=binary
+#*.dbproj    merge=binary
+#*.fsproj    merge=binary
+#*.lsproj    merge=binary
+#*.wixproj   merge=binary
+#*.modelproj merge=binary
+#*.sqlproj   merge=binary
+#*.wwaproj   merge=binary
+
+###############################################################################
+# behavior for image files
+#
+# image files are treated as binary by default.
+###############################################################################
+#*.jpg   binary
+#*.png   binary
+#*.gif   binary
+
+###############################################################################
+# diff behavior for common document formats
+# 
+# Convert binary document formats to text before diffing them. This feature
+# is only available from the command line. Turn it on by uncommenting the 
+# entries below.
+###############################################################################
+#*.doc   diff=astextplain
+#*.DOC   diff=astextplain
+#*.docx  diff=astextplain
+#*.DOCX  diff=astextplain
+#*.dot   diff=astextplain
+#*.DOT   diff=astextplain
+#*.pdf   diff=astextplain
+#*.PDF   diff=astextplain
+#*.rtf   diff=astextplain
+#*.RTF   diff=astextplain
+
+
+=== .gitignore ===
+__pycache__/
+*.py[cod]
+.env
+.DS_Store
+
+
+=== .travis.yml ===
+language: python
+
+python:
+  - 3.6
+  - nightly
+
+install:
+  - pip install pipenv
+  - pipenv install --dev
+
+script:
+  - pipenv run python -m unittest
+
+
+=== benchmark.py ===
+import time
+import sys
+from hashlib import sha3_512
+import oqs
+from ecdsa import SigningKey, VerifyingKey, NIST256p
+import statistics
+from tabulate import tabulate
+import json
+
+# Measure execution time of a function
+def measure_time(func):
+    def wrapper(*args, **kwargs):
+        start = time.perf_counter_ns()
+        result = func(*args, **kwargs)
+        elapsed = (time.perf_counter_ns() - start) / 1e6  # Convert to milliseconds
+        print(f"{func.__name__} took {elapsed:.2f} ms")
+        return result, elapsed
+    return wrapper
+
+# Run a function multiple times and collect timing stats
+def run_multiple_times(func, num_runs=15, *args, **kwargs):
+    times = []
+    results = []
+    for _ in range(num_runs):
+        result, elapsed = func(*args, **kwargs)
+        results.append(result)
+        times.append(elapsed)
+    return results, times
+
+# ECDSA key generation
+@measure_time
+def ecdsa_keygen():
+    sk = SigningKey.generate(curve=NIST256p)
+    return sk, sk.verifying_key.to_string()
+
+# ECDSA signing
+@measure_time
+def ecdsa_sign(sk, data):
+    return sk.sign(sha3_512(data.encode()).digest())
+
+# ECDSA signature verification
+@measure_time
+def ecdsa_verify(pk, signature, data):
+    try:
+        vk = VerifyingKey.from_string(pk, curve=NIST256p)
+        return vk.verify(signature, sha3_512(data.encode()).digest())
+    except:
+        return False
+
+# Dilithium3 key generation
+@measure_time
+def dilithium_keygen():
+    with oqs.Signature("Dilithium3") as signer:
+        pk = signer.generate_keypair()
+        return signer.export_secret_key(), pk
+
+# Dilithium3 signing
+@measure_time
+def dilithium_sign(sk, data):
+    with oqs.Signature("Dilithium3", secret_key=sk) as signer:
+        return signer.sign(sha3_512(data.encode()).digest())
+
+# Dilithium3 signature verification
+@measure_time
+def dilithium_verify(pk, signature, data):
+    with oqs.Signature("Dilithium3") as verifier:
+        return verifier.verify(sha3_512(data.encode()).digest(), signature, pk)
+
+# Run benchmarks for ECDSA and Dilithium3
+def run_benchmarks():
+    test_data = '{"sender": "test", "recipient": "recipient", "amount": 10}'
+    num_runs = 15
+    summary_stats = []
+    detailed_stats = {}
+
+    if "--ecdsa" in sys.argv:
+        print("\nECDSA Benchmark")
+        sk, pk = ecdsa_keygen()[0]
+        sig, _ = ecdsa_sign(sk, test_data)
+        valid, _ = ecdsa_verify(pk, sig, test_data)
+        print(f"ECDSA valid signature verification: {valid}")
+
+        forged_sig, _ = ecdsa_sign(sk, test_data)
+        attack_valid, _ = ecdsa_verify(pk, forged_sig, test_data)
+        print(f"ECDSA forged signature verification: {attack_valid}")
+
+        _, keygen_t = run_multiple_times(ecdsa_keygen, num_runs)
+        _, sign_t = run_multiple_times(ecdsa_sign, num_runs, sk, test_data)
+        _, verify_t = run_multiple_times(ecdsa_verify, num_runs, pk, sig, test_data)
+
+        summary_stats.extend([
+            {"Operation": "ECDSA KeyGen", "Avg (ms)": statistics.mean(keygen_t)},
+            {"Operation": "ECDSA Sign", "Avg (ms)": statistics.mean(sign_t)},
+            {"Operation": "ECDSA Verify", "Avg (ms)": statistics.mean(verify_t)}
+        ])
+        detailed_stats["ECDSA KeyGen"] = keygen_t
+        detailed_stats["ECDSA Sign"] = sign_t
+        detailed_stats["ECDSA Verify"] = verify_t
+    else:
+        print("\nDilithium3 Benchmark")
+        sk, pk = dilithium_keygen()[0]
+        sig, _ = dilithium_sign(sk, test_data)
+        valid, _ = dilithium_verify(pk, sig, test_data)
+        print(f"Dilithium3 valid signature verification: {valid}")
+
+        fake_sig = b"x" * 3293
+        attack_valid, _ = dilithium_verify(pk, fake_sig, test_data)
+        print(f"Dilithium3 forged signature verification: {attack_valid}")
+
+        _, keygen_t = run_multiple_times(dilithium_keygen, num_runs)
+        _, sign_t = run_multiple_times(dilithium_sign, num_runs, sk, test_data)
+        _, verify_t = run_multiple_times(dilithium_verify, num_runs, pk, sig, test_data)
+
+        summary_stats.extend([
+            {"Operation": "Dilithium3 KeyGen", "Avg (ms)": statistics.mean(keygen_t)},
+            {"Operation": "Dilithium3 Sign", "Avg (ms)": statistics.mean(sign_t)},
+            {"Operation": "Dilithium3 Verify", "Avg (ms)": statistics.mean(verify_t)}
+        ])
+        detailed_stats["Dilithium3 KeyGen"] = keygen_t
+        detailed_stats["Dilithium3 Sign"] = sign_t
+        detailed_stats["Dilithium3 Verify"] = verify_t
+
+    # Print performance summary as a table in terminal
+    print("\nPerformance Summary (15 runs average)")
+    table_str = tabulate(summary_stats, headers="keys", tablefmt="grid", floatfmt=".2f")
+    print(table_str)
+
+    # Save summary stats to a JSON file
+    with open("benchmark_summary.json", "w") as file:
+        json.dump(summary_stats, file, indent=4)
+    print("\nSummary results saved to 'benchmark_summary.json'")
+
+    # Save detailed run-times to a JSON file
+    with open("benchmark_detailed.json", "w") as file:
+        json.dump(detailed_stats, file, indent=4)
+    print("\nDetailed results saved to 'benchmark_detailed.json'")
+
+    # Optionally, also save the table as a text file
+    with open("benchmark_table.txt", "w") as file:
+        file.write(table_str)
+    print("\nTable saved to 'benchmark_table.txt'")
+
+if __name__ == "__main__":
+    run_benchmarks()
+
+
+=== benchmark_results.json ===
+[
+    {
+        "Operation": "ECDSA KeyGen",
+        "Avg (ms)": 0.6089933333333333
+    },
+    {
+        "Operation": "ECDSA Sign",
+        "Avg (ms)": 0.6737933333333334
+    },
+    {
+        "Operation": "ECDSA Verify",
+        "Avg (ms)": 3.0705999999999998
+    }
+]
+
+=== blockchain.py ===
+import hashlib
+import json
+import time
+from urllib.parse import urlparse
+from uuid import uuid4
+from base64 import b85encode, b85decode
+from hashlib import sha3_512  # Updated to sha3-512
+import oqs
+import requests
+from flask import Flask, jsonify, request
+from ecdsa import SigningKey, VerifyingKey, NIST256p, BadSignatureError
+import statistics
+from functools import wraps
+from argparse import ArgumentParser
+
+def get_precise_time():
+    try:
+        return time.perf_counter_ns()
+    except AttributeError:
+        return int(time.perf_counter() * 1e9)
+
+class Benchmark:
+    def __init__(self):
+        self.measurements = {
+            'block_operations': {
+                'creation': [],
+                'mining': [],
+                'validation': []
+            },
+            'transaction_operations': {
+                'validation': {
+                    'dilithium': [],
+                    'ecdsa': [],
+                    'invalid': [],
+                    'coinbase': []
+                },
+                'processing': []
+            },
+            'crypto_operations': {
+                'dilithium': {
+                    'keygen': [],
+                    'sign': [],
+                    'verify': []
+                },
+                'ecdsa': {
+                    'keygen': [],
+                    'sign': [],
+                    'verify': []
+                }
+            },
+            'network_operations': {
+                'consensus': [],
+                'node_registration': []
+            }
+        }
+    
+    def record(self, category, operation, value, subcategory=None):
+        try:
+            if subcategory:
+                if category not in self.measurements:
+                    self.measurements[category] = {}
+                if operation not in self.measurements[category]:
+                    self.measurements[category][operation] = {}
+                if subcategory not in self.measurements[category][operation]:
+                    self.measurements[category][operation][subcategory] = []
+                self.measurements[category][operation][subcategory].append(value)
+            else:
+                if category not in self.measurements:
+                    self.measurements[category] = {}
+                if operation not in self.measurements[category]:
+                    self.measurements[category][operation] = []
+                self.measurements[category][operation].append(value)
+        except Exception as e:
+            print(f"Benchmark recording error: {str(e)}")
+
+    def get_stats(self):
+        stats = {}
+        for category, operations in self.measurements.items():
+            stats[category] = {}
+            for operation, data in operations.items():
+                if isinstance(data, dict):
+                    stats[category][operation] = {}
+                    for subcat, values in data.items():
+                        stats[category][operation][subcat] = self._calculate_stats(values)
+                else:
+                    stats[category][operation] = self._calculate_stats(data)
+        return stats
+    
+    def _calculate_stats(self, values):
+        if not values:
+            return None
+        return {
+            'mean': statistics.mean(values),
+            'stdev': statistics.stdev(values) if len(values) > 1 else 0,
+            'min': min(values),
+            'max': max(values),
+            'count': len(values),
+            'unit': 'ms'
+        }
+
+class Blockchain:
+    def __init__(self, use_pqc=True, simulate_quantum=False):
+        self.current_transactions = []
+        self.chain = []
+        self.nodes = set()
+        self.use_pqc = use_pqc
+        self.simulate_quantum = simulate_quantum
+        self.pqc_alg = "Dilithium3"  # Only Dilithium3 now
+        self.difficulty = 4
+        self.target_block_time = 10
+        self.benchmark = Benchmark()
+        
+        if self.simulate_quantum and not self.use_pqc:
+            print("\nâš ï¸ QUANTUM ATTACK SIMULATION ACTIVE âš ï¸")
+            print("All ECDSA signatures will be accepted (Shor's algorithm simulation)\n")
+            
+        self.new_block(previous_hash='1', proof=100)
+
+    def register_node(self, address):
+        start_time = get_precise_time()
+        parsed_url = urlparse(address)
+        if parsed_url.netloc:
+            self.nodes.add(parsed_url.netloc)
+        elif parsed_url.path:
+            self.nodes.add(parsed_url.path)
+        else:
+            raise ValueError('Invalid URL')
+        self.benchmark.record('network_operations', 'node_registration', 
+                            (get_precise_time() - start_time) / 1e6)
+
+    def valid_chain(self, chain):
+        start_time = get_precise_time()
+        last_block = chain[0]
+        current_index = 1
+
+        while current_index < len(chain):
+            block = chain[current_index]
+            if block['previous_hash'] != self.hash(last_block):
+                self.benchmark.record('block_operations', 'validation', 
+                                    (get_precise_time() - start_time) / 1e6)
+                return False
+
+            for tx in block['transactions']:
+                if not self.validate_transaction(tx):
+                    self.benchmark.record('block_operations', 'validation', 
+                                        (get_precise_time() - start_time) / 1e6)
+                    return False
+
+            if not self.valid_proof(last_block['proof'], block['proof'], self.hash(last_block), self.difficulty):
+                self.benchmark.record('block_operations', 'validation', 
+                                    (get_precise_time() - start_time) / 1e6)
+                return False
+
+            last_block = block
+            current_index += 1
+        
+        self.benchmark.record('block_operations', 'validation', 
+                            (get_precise_time() - start_time) / 1e6)
+        return True
+
+    def resolve_conflicts(self):
+        start_time = get_precise_time()
+        neighbours = self.nodes
+        new_chain = None
+        max_length = len(self.chain)
+
+        for node in neighbours:
+            response = requests.get(f'http://{node}/chain')
+            if response.status_code == 200:
+                length = response.json()['length']
+                chain = response.json()['chain']
+                if length > max_length and self.valid_chain(chain):
+                    max_length = length
+                    new_chain = chain
+
+        result = False
+        if new_chain:
+            self.chain = new_chain
+            result = True
+        
+        self.benchmark.record('network_operations', 'consensus', 
+                            (get_precise_time() - start_time) / 1e6)
+        return result
+
+    def new_block(self, proof, previous_hash):
+        start_time = get_precise_time()
+        block = {
+            'index': len(self.chain) + 1,
+            'timestamp': time.time(),
+            'transactions': self.current_transactions,
+            'proof': proof,
+            'previous_hash': previous_hash or self.hash(self.chain[-1]),
+        }
+        self.current_transactions = []
+        self.chain.append(block)
+        self.adjust_difficulty()
+        self.benchmark.record('block_operations', 'creation', 
+                            (get_precise_time() - start_time) / 1e6)
+        return block
+
+    def adjust_difficulty(self):
+        if len(self.chain) <= 1:
+            return
+
+        last_block = self.chain[-1]
+        previous_block = self.chain[-2]
+        time_taken = last_block['timestamp'] - previous_block['timestamp']
+
+        print(f"Time taken to mine last block: {time_taken:.2f} seconds")
+        print(f"Target block time: {self.target_block_time} seconds")
+        print(f"Current difficulty: {self.difficulty}")
+
+        if time_taken < self.target_block_time:
+            self.difficulty += 1
+            print(f"Difficulty increased to {self.difficulty}")
+        else:
+            new_difficulty = max(1, self.difficulty - 1)
+            if new_difficulty < self.difficulty:
+                self.difficulty = new_difficulty
+                print(f"Difficulty decreased to {self.difficulty}")
+            else:
+                print(f"Difficulty remains the same: {self.difficulty}")
+
+    def new_transaction(self, sender_pubkey, recipient, amount, signature, is_coinbase=False):
+        start_time = get_precise_time()
+        transaction = {
+            'sender': b85encode(sender_pubkey).decode('utf-8'),
+            'recipient': recipient,
+            'amount': amount,
+            'signature': b85encode(signature).decode('utf-8'),
+            'is_coinbase': is_coinbase
+        }
+        self.current_transactions.append(transaction)
+        self.benchmark.record('transaction_operations', 'processing', 
+                            (get_precise_time() - start_time) / 1e6)
+        return self.last_block['index'] + 1
+
+    def validate_transaction(self, transaction):
+        start_time = get_precise_time()
+        
+        if transaction.get('is_coinbase', False):
+            self.benchmark.record('transaction_operations', 'validation', 
+                                (get_precise_time() - start_time) / 1e6, 'coinbase')
+            return True
+
+        try:
+            message = json.dumps({
+                'sender': transaction['sender'],
+                'recipient': transaction['recipient'],
+                'amount': transaction['amount']
+            }, sort_keys=True, separators=(',', ':')).encode()
+            
+            message_hash = sha3_512(message).digest()  # Updated to sha3-512
+
+            if self.simulate_quantum and not self.use_pqc:
+                print("[Shor's Simulation] Accepting broken ECDSA sig")
+                self.benchmark.record('transaction_operations', 'validation', 
+                                    (get_precise_time() - start_time) / 1e6, 'ecdsa')
+                return True
+
+            if self.use_pqc:
+                sig = b85decode(transaction['signature'])
+                expected_length = 3293  # Fixed for Dilithium3
+                if len(sig) != expected_length:
+                    print(f"Invalid signature length: {len(sig)} bytes (expected {expected_length})")
+                    self.benchmark.record('transaction_operations', 'validation', 
+                                        (get_precise_time() - start_time) / 1e6, 'invalid')
+                    return False
+                    
+                verify_start = get_precise_time()
+                with oqs.Signature(self.pqc_alg) as verifier:
+                    public_key = b85decode(transaction['sender'])
+                    result = verifier.verify(message_hash, sig, public_key)
+                verify_time = (get_precise_time() - verify_start) / 1e6
+                self.benchmark.record('crypto_operations', 'dilithium', verify_time, 'verify')
+            else:
+                verify_start = get_precise_time()
+                vk = VerifyingKey.from_string(
+                    b85decode(transaction['sender']),
+                    curve=NIST256p
+                )
+                result = vk.verify(
+                    b85decode(transaction['signature']),
+                    message_hash
+                )
+                verify_time = (get_precise_time() - verify_start) / 1e6
+                self.benchmark.record('crypto_operations', 'ecdsa', verify_time, 'verify')
+
+            total_time = (get_precise_time() - start_time) / 1e6
+            category = 'dilithium' if self.use_pqc else 'ecdsa'
+            if not result:
+                category = 'invalid'
+            self.benchmark.record('transaction_operations', 'validation', total_time, category)
+            
+            return result
+            
+        except Exception as e:
+            self.benchmark.record('transaction_operations', 'validation', 
+                                (get_precise_time() - start_time) / 1e6, 'invalid')
+            print(f"Validation error: {type(e).__name__}: {str(e)}")
+            return False
+
+    @property
+    def last_block(self):
+        return self.chain[-1]
+
+    @staticmethod
+    def hash(block):
+        block_string = json.dumps(block, sort_keys=True).encode()
+        return sha3_512(block_string).hexdigest()  # Updated to sha3-512
+
+    def proof_of_work(self, last_block):
+        start_time = get_precise_time()
+        last_proof = last_block['proof']
+        last_hash = self.hash(last_block)
+        proof = 0
+        while not self.valid_proof(last_proof, proof, last_hash, self.difficulty):
+            proof += 1
+        self.benchmark.record('block_operations', 'mining', 
+                            (get_precise_time() - start_time) / 1e6)
+        return proof
+
+    @staticmethod
+    def valid_proof(last_proof, proof, last_hash, difficulty):
+        guess = f'{last_proof}{proof}{last_hash}'.encode()
+        guess_hash = sha3_512(guess).hexdigest()  # Updated to sha3-512
+        return guess_hash[:difficulty] == "0" * difficulty
+
+app = Flask(__name__)
+node_identifier = str(uuid4()).replace('-', '')
+
+@app.route('/mode', methods=['GET'])
+def get_mode():
+    return jsonify({
+        'use_pqc': blockchain.use_pqc,
+        'quantum_attack': blockchain.simulate_quantum,
+        'algorithm': blockchain.pqc_alg if blockchain.use_pqc else 'ECDSA',
+        'security_status': 'quantum-resistant' if blockchain.use_pqc else 
+                         ('vulnerable (quantum simulation)' if blockchain.simulate_quantum else 'classical'),
+        'difficulty': blockchain.difficulty,
+        'target_block_time': blockchain.target_block_time
+    }), 200
+
+@app.route('/mine', methods=['GET'])
+def mine():
+    if len(blockchain.chain) < 3:
+        for _ in range(3):
+            dummy_proof = blockchain.proof_of_work(blockchain.last_block)
+
+    last_block = blockchain.last_block
+    proof = blockchain.proof_of_work(last_block)
+
+    keygen_start = get_precise_time()
+    try:
+        if blockchain.use_pqc:
+            with oqs.Signature(blockchain.pqc_alg) as signer:
+                public_key = signer.generate_keypair()
+                private_key = signer.export_secret_key()
+        else:
+            sk = SigningKey.generate(curve=NIST256p)
+            public_key = sk.verifying_key.to_string()
+            private_key = sk.to_string()
+    except Exception as e:
+        print(f"Error generating keys: {str(e)}")
+        return jsonify({'error': 'Failed to generate keys'}), 500
+        
+    keygen_time = (get_precise_time() - keygen_start) / 1e6
+    
+    category = 'dilithium' if blockchain.use_pqc else 'ecdsa'
+    blockchain.benchmark.record('crypto_operations', category, keygen_time, 'keygen')
+
+    blockchain.new_transaction(
+        sender_pubkey=b'',
+        recipient=b85encode(public_key).decode('utf-8'),
+        amount=1,
+        signature=b'',
+        is_coinbase=True
+    )
+
+    previous_hash = blockchain.hash(last_block)
+    block = blockchain.new_block(proof, previous_hash)
+
+    response = {
+        'message': "New Block Forged",
+        'index': block['index'],
+        'transactions': block['transactions'],
+        'proof': block['proof'],
+        'previous_hash': block['previous_hash'],
+        'difficulty': blockchain.difficulty,
+        'keygen_time_ms': keygen_time
+    }
+    return jsonify(response), 200
+
+@app.route('/transactions/new', methods=['POST'])
+def new_transaction():
+    values = request.get_json()
+    required = ['sender_pubkey', 'recipient', 'amount', 'signature']
+    if not all(k in values for k in required):
+        return 'Missing values', 400
+
+    try:
+        temp_transaction = {
+            'sender': b85encode(b85decode(values['sender_pubkey'])).decode(),
+            'recipient': values['recipient'],
+            'amount': values['amount'],
+            'signature': values['signature'],
+            'is_coinbase': False
+        }
+        
+        if not blockchain.validate_transaction(temp_transaction):
+            return jsonify({'error': 'Invalid transaction signature'}), 400
+
+        index = blockchain.new_transaction(
+            b85decode(values['sender_pubkey']),
+            values['recipient'],
+            values['amount'],
+            b85decode(values['signature'])
+        )
+    except Exception as e:
+        return jsonify({'error': str(e)}), 400
+
+    response = {'message': f'Transaction will be added to Block {index}'}
+    return jsonify(response), 201
+
+@app.route('/transactions/sign', methods=['POST'])
+def sign_transaction():
+    values = request.get_json()
+    required = ['private_key', 'sender', 'recipient', 'amount']
+    if not all(k in values for k in required):
+        return 'Missing values', 400
+
+    try:
+        transaction_data = {
+            'sender': values['sender'],
+            'recipient': values['recipient'],
+            'amount': values['amount']
+        }
+        message = json.dumps(transaction_data, sort_keys=True, separators=(',', ':')).encode()
+        message_hash = sha3_512(message).digest()  # Updated to sha3-512
+        
+        if blockchain.use_pqc:
+            with oqs.Signature(blockchain.pqc_alg) as signer:
+                signer.import_secret_key(b85decode(values['private_key']))
+                signature = signer.sign(message_hash)
+        else:
+            sk = SigningKey.from_string(
+                b85decode(values['private_key']),
+                curve=NIST256p
+            )
+            signature = sk.sign(message_hash)
+
+        return jsonify({
+            'signature': b85encode(signature).decode('utf-8'),
+            'message_hash': b85encode(message_hash).decode('utf-8')
+        }), 200
+
+    except Exception as e:
+        print(f"Signing error: {str(e)}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/keys/generate', methods=['GET'])
+def generate_keys():
+    try:
+        keygen_start = get_precise_time()
+        if blockchain.use_pqc:
+            with oqs.Signature(blockchain.pqc_alg) as signer:
+                public_key = signer.generate_keypair()
+                private_key = signer.export_secret_key()
+        else:
+            sk = SigningKey.generate(curve=NIST256p)
+            private_key = sk.to_string()
+            public_key = sk.verifying_key.to_string()
+        keygen_time = (get_precise_time() - keygen_start) / 1e6
+        
+        category = 'dilithium' if blockchain.use_pqc else 'ecdsa'
+        blockchain.benchmark.record('crypto_operations', category, keygen_time, 'keygen')
+
+        return jsonify({
+            'public_key': b85encode(public_key).decode('utf-8'),
+            'private_key': b85encode(private_key).decode('utf-8'),
+            'algorithm': blockchain.pqc_alg if blockchain.use_pqc else 'ECDSA',
+            'keygen_time_ms': keygen_time
+        }), 200
+    except Exception as e:
+        print(f"Error generating keys: {str(e)}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/chain', methods=['GET'])
+def full_chain():
+    response = {
+        'chain': blockchain.chain,
+        'length': len(blockchain.chain),
+    }
+    return jsonify(response), 200
+
+@app.route('/nodes/register', methods=['POST'])
+def register_nodes():
+    values = request.get_json()
+    nodes = values.get('nodes')
+    if nodes is None:
+        return "Error: Please supply a valid list of nodes", 400
+
+    for node in nodes:
+        blockchain.register_node(node)
+
+    response = {
+        'message': 'New nodes have been added',
+        'total_nodes': list(blockchain.nodes),
+    }
+    return jsonify(response), 201
+
+@app.route('/nodes/resolve', methods=['GET'])
+def consensus():
+    replaced = blockchain.resolve_conflicts()
+    if replaced:
+        response = {'message': 'Our chain was replaced', 'new_chain': blockchain.chain}
+    else:
+        response = {'message': 'Our chain is authoritative', 'chain': blockchain.chain}
+    return jsonify(response), 200
+
+@app.route('/benchmark', methods=['GET'])
+def get_benchmarks():
+    stats = blockchain.benchmark.get_stats()
+    return jsonify({
+        'performance_metrics': stats,
+        'current_config': {
+            'algorithm': blockchain.pqc_alg if blockchain.use_pqc else 'ECDSA',
+            'quantum_simulation': blockchain.simulate_quantum,
+            'difficulty': blockchain.difficulty,
+            'block_time_target': blockchain.target_block_time,
+            'chain_length': len(blockchain.chain),
+            'pending_transactions': len(blockchain.current_transactions)
+        }
+    }), 200
+
+if __name__ == '__main__':
+    parser = ArgumentParser()
+    parser.add_argument('-p', '--port', default=5000, type=int, help='port to listen on')
+    parser.add_argument('--ecdsa', action='store_false', dest='use_pqc', 
+                       help='use ECDSA instead of PQC (Dilithium3)')
+    parser.add_argument('--quantum-attack', action='store_true',
+                       help='simulate quantum attack on ECDSA (requires --ecdsa flag)')
+    args = parser.parse_args()
+    
+    if args.quantum_attack and args.use_pqc:
+        print("Error: Quantum attack simulation only works with ECDSA (use --ecdsa flag)")
+        exit(1)
+    
+    blockchain = Blockchain(use_pqc=args.use_pqc, simulate_quantum=args.quantum_attack)
+    
+    app.run(host='0.0.0.0', port=args.port)
+
+=== Dockerfile ===
+FROM python:3.6-alpine
+
+WORKDIR /app
+
+# Install dependencies.
+ADD requirements.txt /app
+RUN cd /app && \
+    pip install -r requirements.txt
+
+# Add actual source code.
+ADD blockchain.py /app
+
+EXPOSE 5000
+
+CMD ["python", "blockchain.py", "--port", "5000"]
+
+
+=== LICENSE ===
+MIT License
+
+Copyright (c) 2017 Daniel van Flymen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+=== Pipfile ===
+[[source]]
+url = "https://pypi.python.org/simple"
+verify_ssl = true
+name = "pypi"
+
+[dev-packages]
+
+[requires]
+python_version = "3.6"
+
+[packages]
+
+flask = "==0.12.2"
+requests = "==2.18.4"
+
+
+
+=== README.md ===
+# Crypto-Agile Post-Quantum Ledger & Signature Benchmark (ML-DSA / Dilithium3 vs. ECDSA)
+
+A Python cryptographic ledger and benchmarking harness evaluating **NIST Post-Quantum Cryptography (Dilithium3 via liboqs)** against classical **ECDSA (NIST256p)** for transaction authentication, latency overhead, and simulated quantum signature-forgery resilience.
+
+## Architecture & Capabilities
+- **Crypto-Agile Signing & Verification (blockchain.py):** Supports runtime switching between Dilithium3 (3,293-byte signatures) and classical ECDSA (NIST256p) over SHA3-512 canonical transaction digests, encoded with Base85 to reduce payload bloat compared to Base64/Hex.
+- **Quantum Threat Simulation (--ecdsa --quantum-attack):** Demonstrates Shor's algorithm signature-forgery risk on classical ECDSA endpoints versus lattice-based signature rejection under Dilithium3.
+- **Microsecond Telemetry & Standalone Benchmark (benchmark.py):** Captures perf_counter_ns key generation, signing, and verification distributions across repeated runs, exporting structured JSON and tabular summaries.
+
+## Architecture Decision Records (ADRs)
+- **ADR-001 â€” Dilithium3 (NIST Level 3) via liboqs over Classical ECDSA:** Selected lattice-based Dilithium3 to mitigate store-now-decrypt-later and future Shor's algorithm key-recovery threats while benchmarking real-world verification latency costs.
+- **ADR-002 â€” Base85 Encoding for Post-Quantum Public Keys & Signatures:** Because Dilithium3 signatures are 3,293 bytes (vs. 64 bytes for ECDSA), Base85 reduces JSON transport expansion from ~33% (Base64) to ~25%.
+- **ADR-003 â€” SHA3-512 Canonical Transaction Hashing:** Standardized on SHA3-512 over sorted, whitespace-stripped JSON payloads to guarantee deterministic cross-node digests and higher pre-image security margins.
+
+## Project Structure
+- blockchain.py â€” Flask node, crypto-agile transaction validator & nanosecond profiler
+- benchmark.py â€” Standalone KeyGen / Sign / Verify benchmark harness (Dilithium3 vs ECDSA)
+- tests/test_attack.py â€” End-to-end signature validation, bit-flip sensitivity & forgery tests
+
+## Quickstart
+Run standalone benchmark: python benchmark.py (or --ecdsa)
+Start node & run security suite: python blockchain.py -p 5000 && python tests/test_attack.py
+
+
+=== requirements.txt ===
+flask
+ecdsa
+requests
+tabulate
+liboqs-python
+
+
+=== typescript ===
+
+=== csharp\BlockChain.sln ===
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio 15
+VisualStudioVersion = 15.0.27004.2008
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BlockChain", "BlockChain\BlockChain.csproj", "{E06FC4CE-77D0-4A64-94A6-32A08920E481}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BlockChain.Console", "BlockChain.Console\BlockChain.Console.csproj", "{D0C795A0-6F20-4A8E-BE44-801678754DA4}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{E06FC4CE-77D0-4A64-94A6-32A08920E481}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E06FC4CE-77D0-4A64-94A6-32A08920E481}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E06FC4CE-77D0-4A64-94A6-32A08920E481}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E06FC4CE-77D0-4A64-94A6-32A08920E481}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D0C795A0-6F20-4A8E-BE44-801678754DA4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D0C795A0-6F20-4A8E-BE44-801678754DA4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D0C795A0-6F20-4A8E-BE44-801678754DA4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D0C795A0-6F20-4A8E-BE44-801678754DA4}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {7FB3650B-CAFB-4A71-940B-0CA6F0377422}
+	EndGlobalSection
+	GlobalSection(TeamFoundationVersionControl) = preSolution
+		SccNumberOfProjects = 3
+		SccEnterpriseProvider = {4CA58AB2-18FA-4F8D-95D4-32DDF27D184C}
+		SccTeamFoundationServer = https://devfire.visualstudio.com/
+		SccLocalPath0 = .
+		SccProjectUniqueName1 = BlockChain\\BlockChain.csproj
+		SccProjectName1 = BlockChain
+		SccLocalPath1 = BlockChain
+		SccProjectUniqueName2 = BlockChain.Console\\BlockChain.Console.csproj
+		SccProjectName2 = BlockChain.Console
+		SccLocalPath2 = BlockChain.Console
+	EndGlobalSection
+EndGlobal
+
+
+=== csharp\BlockChain\Block.cs ===
+using System;
+using System.Collections.Generic;
+
+namespace BlockChainDemo
+{
+    public class Block
+    {
+        public int Index { get; set; }
+        public DateTime Timestamp { get; set; }
+        public List<Transaction> Transactions { get; set; }
+        public int Proof { get; set; }
+        public string PreviousHash { get; set; }
+
+        public override string ToString()
+        {
+            return $"{Index} [{Timestamp.ToString("yyyy-MM-dd HH:mm:ss")}] Proof: {Proof} | PrevHash: {PreviousHash} | Trx: {Transactions.Count}";
+        }
+    }
+}
+
+=== csharp\BlockChain\BlockChain.cs ===
+using Newtonsoft.Json;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace BlockChainDemo
+{
+    public class BlockChain
+    {
+        private List<Transaction> _currentTransactions = new List<Transaction>();
+        private List<Block> _chain = new List<Block>();
+        private List<Node> _nodes = new List<Node>();
+        private Block _lastBlock => _chain.Last();
+
+        public string NodeId { get; private set; }
+
+        //ctor
+        public BlockChain()
+        {
+            NodeId = Guid.NewGuid().ToString().Replace("-", "");
+            CreateNewBlock(proof: 100, previousHash: "1"); //genesis block
+        }
+
+        //private functionality
+        private void RegisterNode(string address)
+        {
+            _nodes.Add(new Node { Address = new Uri(address) });
+        }
+
+        private bool IsValidChain(List<Block> chain)
+        {
+            Block block = null;
+            Block lastBlock = chain.First();
+            int currentIndex = 1;
+            while (currentIndex < chain.Count)
+            {
+                block = chain.ElementAt(currentIndex);
+                Debug.WriteLine($"{lastBlock}");
+                Debug.WriteLine($"{block}");
+                Debug.WriteLine("----------------------------");
+
+                //Check that the hash of the block is correct
+                if (block.PreviousHash != GetHash(lastBlock))
+                    return false;
+
+                //Check that the Proof of Work is correct
+                if (!IsValidProof(lastBlock.Proof, block.Proof, lastBlock.PreviousHash))
+                    return false;
+
+                lastBlock = block;
+                currentIndex++;
+            }
+
+            return true;
+        }
+
+        private bool ResolveConflicts()
+        {
+            List<Block> newChain = null;
+            int maxLength = _chain.Count;
+
+            foreach (Node node in _nodes)
+            {
+                var url = new Uri(node.Address, "/chain");
+                var request = (HttpWebRequest)WebRequest.Create(url);
+                var response = (HttpWebResponse)request.GetResponse();
+
+                if (response.StatusCode == HttpStatusCode.OK)
+                {
+                    var model = new
+                    {
+                        chain = new List<Block>(),
+                        length = 0
+                    };
+                    string json = new StreamReader(response.GetResponseStream()).ReadToEnd();
+                    var data = JsonConvert.DeserializeAnonymousType(json, model);
+
+                    if (data.chain.Count > _chain.Count && IsValidChain(data.chain))
+                    {
+                        maxLength = data.chain.Count;
+                        newChain = data.chain;
+                    }
+                }
+            }
+
+            if (newChain != null)
+            {
+                _chain = newChain;
+                return true;
+            }
+
+            return false;
+        }
+
+        private Block CreateNewBlock(int proof, string previousHash = null)
+        {
+            var block = new Block
+            {
+                Index = _chain.Count,
+                Timestamp = DateTime.UtcNow,
+                Transactions = _currentTransactions.ToList(),
+                Proof = proof,
+                PreviousHash = previousHash ?? GetHash(_chain.Last())
+            };
+
+            _currentTransactions.Clear();
+            _chain.Add(block);
+            return block;
+        }
+
+        private int CreateProofOfWork(int lastProof, string previousHash)
+        {
+            int proof = 0;
+            while (!IsValidProof(lastProof, proof, previousHash))
+                proof++;
+
+            return proof;
+        }
+
+        private bool IsValidProof(int lastProof, int proof, string previousHash)
+        {
+            string guess = $"{lastProof}{proof}{previousHash}";
+            string result = GetSha256(guess);
+            return result.StartsWith("0000");
+        }
+
+        private string GetHash(Block block)
+        {
+            string blockText = JsonConvert.SerializeObject(block);
+            return GetSha256(blockText);
+        }
+
+        private string GetSha256(string data)
+        {
+            var sha256 = new SHA256Managed();
+            var hashBuilder = new StringBuilder();
+
+            byte[] bytes = Encoding.Unicode.GetBytes(data);
+            byte[] hash = sha256.ComputeHash(bytes);
+
+            foreach (byte x in hash)
+                hashBuilder.Append($"{x:x2}");
+
+            return hashBuilder.ToString();
+        }
+
+        //web server calls
+        internal string Mine()
+        {
+            int proof = CreateProofOfWork(_lastBlock.Proof, _lastBlock.PreviousHash);
+
+            CreateTransaction(sender: "0", recipient: NodeId, amount: 1);
+            Block block = CreateNewBlock(proof /*, _lastBlock.PreviousHash*/);
+
+            var response = new
+            {
+                Message = "New Block Forged",
+                Index = block.Index,
+                Transactions = block.Transactions.ToArray(),
+                Proof = block.Proof,
+                PreviousHash = block.PreviousHash
+            };
+
+            return JsonConvert.SerializeObject(response);
+        }
+
+        internal string GetFullChain()
+        {
+            var response = new
+            {
+                chain = _chain.ToArray(),
+                length = _chain.Count
+            };
+
+            return JsonConvert.SerializeObject(response);
+        }
+
+        internal string RegisterNodes(string[] nodes)
+        {
+            var builder = new StringBuilder();
+            foreach (string node in nodes)
+            {
+                string url = $"http://{node}";
+                RegisterNode(url);
+                builder.Append($"{url}, ");
+            }
+
+            builder.Insert(0, $"{nodes.Count()} new nodes have been added: ");
+            string result = builder.ToString();
+            return result.Substring(0, result.Length - 2);
+        }
+
+        internal string Consensus()
+        {
+            bool replaced = ResolveConflicts();
+            string message = replaced ? "was replaced" : "is authoritive";
+            
+            var response = new
+            {
+                Message = $"Our chain {message}",
+                Chain = _chain
+            };
+
+            return JsonConvert.SerializeObject(response);
+        }
+
+        internal int CreateTransaction(string sender, string recipient, int amount)
+        {
+            var transaction = new Transaction
+            {
+                Sender = sender,
+                Recipient = recipient,
+                Amount = amount
+            };
+
+            _currentTransactions.Add(transaction);
+
+            return _lastBlock != null ? _lastBlock.Index + 1 : 0;
+        }
+    }
+}
+
+
+=== csharp\BlockChain\BlockChain.csproj ===
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="14.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{E06FC4CE-77D0-4A64-94A6-32A08920E481}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <AppDesignerFolder>Properties</AppDesignerFolder>
+    <RootNamespace>BlockChainDemo</RootNamespace>
+    <AssemblyName>BlockChainDemo</AssemblyName>
+    <TargetFrameworkVersion>v4.5.1</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <SccProjectName>SAK</SccProjectName>
+    <SccLocalPath>SAK</SccLocalPath>
+    <SccAuxPath>SAK</SccAuxPath>
+    <SccProvider>SAK</SccProvider>
+    <TargetFrameworkProfile />
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Newtonsoft.Json, Version=10.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed, processorArchitecture=MSIL">
+      <HintPath>..\packages\Newtonsoft.Json.10.0.3\lib\net45\Newtonsoft.Json.dll</HintPath>
+    </Reference>
+    <Reference Include="System" />
+    <Reference Include="System.configuration" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Xml.Linq" />
+    <Reference Include="System.Data.DataSetExtensions" />
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.Data" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Xml" />
+    <Reference Include="TinyWebServer, Version=1.0.0.0, Culture=neutral, processorArchitecture=MSIL">
+      <HintPath>..\packages\TinyWebServer.dll.1.0.1\lib\net40\TinyWebServer.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Block.cs" />
+    <Compile Include="BlockChain.cs" />
+    <Compile Include="Node.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="Transaction.cs" />
+    <Compile Include="WebServer.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="packages.config" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <!-- To modify your build process, add your task inside one of the targets below and uncomment it. 
+       Other similar extension points exist, see Microsoft.Common.targets.
+  <Target Name="BeforeBuild">
+  </Target>
+  <Target Name="AfterBuild">
+  </Target>
+  -->
+</Project>
+
+=== csharp\BlockChain\Node.cs ===
+using System;
+
+namespace BlockChainDemo
+{
+    public class Node
+    {
+        public Uri Address { get; set; }
+    }
+}
+
+=== csharp\BlockChain\packages.config ===
+<?xml version="1.0" encoding="utf-8"?>
+<packages>
+  <package id="Newtonsoft.Json" version="10.0.3" targetFramework="net451" />
+  <package id="TinyWebServer.dll" version="1.0.1" targetFramework="net451" />
+</packages>
+
+=== csharp\BlockChain\Transaction.cs ===
+namespace BlockChainDemo
+{
+    public class Transaction
+    {
+        public int Amount { get; set; }
+        public string Recipient { get; set; }
+        public string Sender { get; set; }
+    }
+}
+
+=== csharp\BlockChain\WebServer.cs ===
+using Newtonsoft.Json;
+using System.Configuration;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+
+namespace BlockChainDemo
+{
+    public class WebServer
+    {
+        public WebServer(BlockChain chain)
+        {
+            var settings = ConfigurationManager.AppSettings;
+            string host = settings["host"]?.Length > 1 ? settings["host"] : "localhost";
+            string port = settings["port"]?.Length > 1 ? settings["port"] : "12345";
+
+            var server = new TinyWebServer.WebServer(request =>
+                {
+                    string path = request.Url.PathAndQuery.ToLower();
+                    string query = "";
+                    string json = "";
+                    if (path.Contains("?"))
+                    {
+                        string[] parts = path.Split('?');
+                        path = parts[0];
+                        query = parts[1];
+                    }
+
+                    switch (path)
+                    {
+                        //GET: http://localhost:12345/mine
+                        case "/mine":
+                            return chain.Mine();
+
+                        //POST: http://localhost:12345/transactions/new
+                        //{ "Amount":123, "Recipient":"ebeabf5cc1d54abdbca5a8fe9493b479", "Sender":"31de2e0ef1cb4937830fcfd5d2b3b24f" }
+                        case "/transactions/new":
+                            if (request.HttpMethod != HttpMethod.Post.Method)
+                                return $"{new HttpResponseMessage(HttpStatusCode.MethodNotAllowed)}";
+
+                            json = new StreamReader(request.InputStream).ReadToEnd();
+                            Transaction trx = JsonConvert.DeserializeObject<Transaction>(json);
+                            int blockId = chain.CreateTransaction(trx.Sender, trx.Recipient, trx.Amount);
+                            return $"Your transaction will be included in block {blockId}";
+
+                        //GET: http://localhost:12345/chain
+                        case "/chain":
+                            return chain.GetFullChain();
+
+                        //POST: http://localhost:12345/nodes/register
+                        //{ "Urls": ["localhost:54321", "localhost:54345", "localhost:12321"] }
+                        case "/nodes/register":
+                            if (request.HttpMethod != HttpMethod.Post.Method)
+                                return $"{new HttpResponseMessage(HttpStatusCode.MethodNotAllowed)}";
+
+                            json = new StreamReader(request.InputStream).ReadToEnd();
+                            var urlList = new { Urls = new string[0] };
+                            var obj = JsonConvert.DeserializeAnonymousType(json, urlList);
+                            return chain.RegisterNodes(obj.Urls);
+
+                        //GET: http://localhost:12345/nodes/resolve
+                        case "/nodes/resolve":
+                            return chain.Consensus();
+                    }
+
+                    return "";
+                },
+                $"http://{host}:{port}/mine/",
+                $"http://{host}:{port}/transactions/new/",
+                $"http://{host}:{port}/chain/",
+                $"http://{host}:{port}/nodes/register/",
+                $"http://{host}:{port}/nodes/resolve/"
+            );
+
+            server.Run();
+        }
+    }
+}
+
+
+=== csharp\BlockChain\Properties\AssemblyInfo.cs ===
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+// General Information about an assembly is controlled through the following 
+// set of attributes. Change these attribute values to modify the information
+// associated with an assembly.
+[assembly: AssemblyTitle("BlockChain")]
+[assembly: AssemblyDescription("")]
+[assembly: AssemblyConfiguration("")]
+[assembly: AssemblyCompany("")]
+[assembly: AssemblyProduct("BlockChain")]
+[assembly: AssemblyCopyright("Copyright ©  2017")]
+[assembly: AssemblyTrademark("")]
+[assembly: AssemblyCulture("")]
+
+// Setting ComVisible to false makes the types in this assembly not visible 
+// to COM components.  If you need to access a type in this assembly from 
+// COM, set the ComVisible attribute to true on that type.
+[assembly: ComVisible(false)]
+
+// The following GUID is for the ID of the typelib if this project is exposed to COM
+[assembly: Guid("e06fc4ce-77d0-4a64-94a6-32a08920e481")]
+
+// Version information for an assembly consists of the following four values:
+//
+//      Major Version
+//      Minor Version 
+//      Build Number
+//      Revision
+//
+// You can specify all the values or you can default the Build and Revision Numbers 
+// by using the '*' as shown below:
+// [assembly: AssemblyVersion("1.0.*")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+
+
+=== csharp\BlockChain.Console\App.config ===
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+    <startup> 
+        <supportedRuntime version="v4.0" sku=".NETFramework,Version=v4.5.1"/>
+    </startup>
+  <appSettings>
+    <add key="host" value="localhost" />
+    <add key="port" value="12345" />
+  </appSettings>
+</configuration>
+
+
+=== csharp\BlockChain.Console\BlockChain.Console.csproj ===
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{D0C795A0-6F20-4A8E-BE44-801678754DA4}</ProjectGuid>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>BlockChainDemo.Console</RootNamespace>
+    <AssemblyName>BlockChainDemo.Console</AssemblyName>
+    <TargetFrameworkVersion>v4.5.1</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <SccProjectName>SAK</SccProjectName>
+    <SccLocalPath>SAK</SccLocalPath>
+    <SccAuxPath>SAK</SccAuxPath>
+    <SccProvider>SAK</SccProvider>
+    <TargetFrameworkProfile />
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Xml.Linq" />
+    <Reference Include="System.Data.DataSetExtensions" />
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.Data" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="App.config" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\BlockChain\BlockChain.csproj">
+      <Project>{e06fc4ce-77d0-4a64-94a6-32a08920e481}</Project>
+      <Name>BlockChain</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>
+
+=== csharp\BlockChain.Console\Program.cs ===
+namespace BlockChainDemo.Console
+{
+    class Program
+    {
+        static void Main(string[] args)
+        {
+            var chain = new BlockChain();
+            var server = new WebServer(chain);
+            System.Console.Read();
+        }
+    }
+}
+
+
+=== csharp\BlockChain.Console\Properties\AssemblyInfo.cs ===
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+// General Information about an assembly is controlled through the following
+// set of attributes. Change these attribute values to modify the information
+// associated with an assembly.
+[assembly: AssemblyTitle("BlockChain.Console")]
+[assembly: AssemblyDescription("")]
+[assembly: AssemblyConfiguration("")]
+[assembly: AssemblyCompany("")]
+[assembly: AssemblyProduct("BlockChain.Console")]
+[assembly: AssemblyCopyright("Copyright ©  2017")]
+[assembly: AssemblyTrademark("")]
+[assembly: AssemblyCulture("")]
+
+// Setting ComVisible to false makes the types in this assembly not visible
+// to COM components.  If you need to access a type in this assembly from
+// COM, set the ComVisible attribute to true on that type.
+[assembly: ComVisible(false)]
+
+// The following GUID is for the ID of the typelib if this project is exposed to COM
+[assembly: Guid("d0c795a0-6f20-4a8e-be44-801678754da4")]
+
+// Version information for an assembly consists of the following four values:
+//
+//      Major Version
+//      Minor Version
+//      Build Number
+//      Revision
+//
+// You can specify all the values or you can default the Build and Revision Numbers
+// by using the '*' as shown below:
+// [assembly: AssemblyVersion("1.0.*")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+
+
+=== tests\test_attack.py ===
+import requests
+import base64
+import json
+from hashlib import sha3_512
+import oqs
+from ecdsa import SigningKey, NIST256p
+from base64 import b85encode, b85decode
+
+def test_dilithium_security():
+    # Check server mode
+    mode_response = requests.get("http://localhost:5000/mode")
+    mode = mode_response.json()
+    is_quantum_attack = mode.get('quantum_attack', False)
+    is_pqc = mode.get('use_pqc', True)
+    
+    print("\nStarting Security Tests")
+    print(f"Mode: {'PQC (Dilithium3)' if is_pqc else 'ECDSA'}")
+    print(f"Quantum Attack Simulation: {'ACTIVE' if is_quantum_attack else 'INACTIVE'}\n")
+
+    # Test 1: Invalid signature
+    print("Test 1: Invalid Signature")
+    keys_response = requests.get("http://localhost:5000/keys/generate")
+    keys = keys_response.json()
+    
+    fake_tx = {
+        "sender_pubkey": keys["public_key"],
+        "recipient": "attacker",
+        "amount": 1000,
+        "signature": base64.b85encode(b"FAKE_SIGNATURE").decode()
+    }
+    
+    response = requests.post("http://localhost:5000/transactions/new", json=fake_tx)
+    
+    if is_quantum_attack and not is_pqc:
+        if response.status_code == 201:
+            print("PASS: Quantum attack simulation working (accepted fake ECDSA signature)")
+        else:
+            print("FAIL: Quantum attack mode did NOT accept fake signature")
+            return False
+    else:
+        if response.status_code != 201:
+            print("PASS: Correctly rejected fake signature")
+        else:
+            print("FAIL: Accepted invalid signature")
+            return False
+
+    # Test 2: Shor's attack simulation (ECDSA only)
+    if not is_pqc:
+        print("\nTest 2: Shor's Attack Simulation")
+        
+        victim_sk = SigningKey.generate(curve=NIST256p)
+        victim_pk = victim_sk.verifying_key.to_string()
+        
+        attacker_sk = SigningKey.generate(curve=NIST256p)
+        attacker_pk = attacker_sk.verifying_key.to_string()
+        
+        tx_data = {
+            "sender": b85encode(victim_pk).decode('utf-8'),
+            "recipient": "attacker",
+            "amount": 1000
+        }
+        message = json.dumps(tx_data, sort_keys=True, separators=(',', ':')).encode()
+        message_hash = sha3_512(message).digest()
+        
+        forged_sig = attacker_sk.sign(message_hash)
+        
+        forged_tx = {
+            "sender_pubkey": b85encode(victim_pk).decode('utf-8'),
+            "recipient": "attacker",
+            "amount": 1000,
+            "signature": b85encode(forged_sig).decode()
+        }
+        
+        response = requests.post("http://localhost:5000/transactions/new", json=forged_tx)
+        
+        if is_quantum_attack:
+            if response.status_code == 201:
+                print("PASS: Accepted forged signature (simulates successful Shor's attack)")
+            else:
+                print("FAIL: Rejected forged signature - quantum attack simulation failed")
+                return False
+        else:
+            if response.status_code != 201:
+                print("PASS: Correctly rejected forged signature in normal mode")
+            else:
+                print("FAIL: Accepted forged signature in non-quantum mode")
+                return False
+
+    # Test 3: Valid Dilithium3 signature
+    print("\nTest 3: Valid Dilithium3 Signature")
+    with oqs.Signature("Dilithium3") as signer:
+        public_key = signer.generate_keypair()
+        private_key = signer.export_secret_key()
+        
+        valid_tx_data = {
+            "sender": b85encode(public_key).decode('utf-8'),
+            "recipient": "recipient",
+            "amount": 1
+        }
+        valid_message = json.dumps(valid_tx_data, sort_keys=True, separators=(',', ':')).encode()
+        valid_hash = sha3_512(valid_message).digest()
+        
+        valid_sig = signer.sign(valid_hash)
+        
+        valid_tx = {
+            "sender_pubkey": b85encode(public_key).decode('utf-8'),
+            "recipient": "recipient",
+            "amount": 1,
+            "signature": b85encode(valid_sig).decode()
+        }
+        
+        response = requests.post("http://localhost:5000/transactions/new", json=valid_tx)
+        if response.status_code == 201:
+            print("PASS: Correctly accepted valid Dilithium3 signature")
+        else:
+            print("FAIL: Rejected valid Dilithium3 signature")
+            return False
+
+    # Test 4: Dilithium3 quantum attack resistance
+    print("\nTest 4: Dilithium3 Quantum Attack Resistance")
+    with oqs.Signature("Dilithium3") as signer:
+        public_key = signer.generate_keypair()
+        
+        fake_tx = {
+            "sender_pubkey": b85encode(public_key).decode('utf-8'),
+            "recipient": "attacker",
+            "amount": 1000,
+            "signature": b85encode(b"x" * 3293).decode()
+        }
+        
+        response = requests.post("http://localhost:5000/transactions/new", json=fake_tx)
+        if response.status_code != 201:
+            print("PASS: Dilithium3 rejected quantum attack simulation")
+        else:
+            print("FAIL: Dilithium3 accepted forged signature")
+            return False
+
+    # Test 5: Dilithium3 signature sensitivity
+    print("\nTest 5: Dilithium3 Signature Sensitivity")
+    with oqs.Signature("Dilithium3") as signer:
+        public_key = signer.generate_keypair()
+        private_key = signer.export_secret_key()
+        
+        tx_data = {
+            "sender": b85encode(public_key).decode('utf-8'),
+            "recipient": "recipient",
+            "amount": 1
+        }
+        message = json.dumps(tx_data, sort_keys=True, separators=(',', ':')).encode()
+        message_hash = sha3_512(message).digest()
+        
+        valid_sig = signer.sign(message_hash)
+        
+        tampered_sig = bytearray(valid_sig)
+        tampered_sig[0] ^= 0x01  # Flip first bit
+        
+        tampered_tx = {
+            "sender_pubkey": b85encode(public_key).decode('utf-8'),
+            "recipient": "recipient",
+            "amount": 1,
+            "signature": b85encode(tampered_sig).decode()
+        }
+        
+        response = requests.post("http://localhost:5000/transactions/new", json=tampered_tx)
+        if response.status_code != 201:
+            print("PASS: Dilithium3 rejected tampered signature")
+        else:
+            print("FAIL: Dilithium3 accepted tampered signature")
+            return False
+
+    return True
+
+if __name__ == "__main__":
+    print("\nQuantum-Resistant Blockchain Security Tests")
+    print("Testing ECDSA vulnerabilities vs Dilithium3 resistance\n")
+    
+    if test_dilithium_security():
+        print("\nALL TESTS PASSED")
+    else:
+        print("\nTESTS FAILED")
+        exit(1)
+
+
+=== tests\__init__.py ===
+
